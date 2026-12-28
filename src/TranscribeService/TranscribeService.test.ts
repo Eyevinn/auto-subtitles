@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { OpenAI } from 'openai';
 import {
   TranscribeService,
   TranscribeError,
@@ -14,6 +15,10 @@ const mockChatCreate = jest.fn();
 jest.mock('openai', () => {
   // Both named export OpenAI and default export Configuration must be constructors
   class MockOpenAI {
+    static APIConnectionError =
+      jest.requireActual('openai').OpenAI.APIConnectionError;
+    static APIUserAbortError =
+      jest.requireActual('openai').OpenAI.APIUserAbortError;
     audio = {
       transcriptions: {
         create: mockTranscriptionsCreate
@@ -833,6 +838,34 @@ describe('TranscribeService', () => {
         mockTranscriptionsCreate.mockReset();
         jest.useRealTimers();
       }
+    });
+
+    it('should cap persistent SDK connection errors at four attempts', async () => {
+      jest.useFakeTimers();
+      try {
+        mockTranscriptionsCreate.mockRejectedValue(
+          new OpenAI.APIConnectionError({})
+        );
+        const result = expect(
+          service.transcribeLocalFile({ filePath: '/tmp/test.mp3' })
+        ).rejects.toMatchObject({ code: 'TRANSCRIPTION_FAILED' });
+        await jest.runAllTimersAsync();
+        await result;
+        expect(mockTranscriptionsCreate).toHaveBeenCalledTimes(4);
+      } finally {
+        mockTranscriptionsCreate.mockReset();
+        jest.useRealTimers();
+      }
+    });
+
+    it('should not retry an SDK user abort', async () => {
+      mockTranscriptionsCreate.mockRejectedValueOnce(
+        new OpenAI.APIUserAbortError()
+      );
+      await expect(
+        service.transcribeLocalFile({ filePath: '/tmp/test.mp3' })
+      ).rejects.toMatchObject({ code: 'TRANSCRIPTION_FAILED' });
+      expect(mockTranscriptionsCreate).toHaveBeenCalledTimes(1);
     });
 
     it('should reopen the audio on each diarization retry', async () => {

@@ -201,13 +201,14 @@ export class TranscribeService {
       } catch (err) {
         lastError = err as Error;
         const isRetryable =
-          err instanceof Error &&
-          ('status' in err
-            ? [429, 500, 502, 503, 504].includes(
-                (err as Error & { status: number }).status
-              )
-            : err.message.includes('ECONNRESET') ||
-              err.message.includes('ETIMEDOUT'));
+          err instanceof OpenAI.APIConnectionError ||
+          (err instanceof Error &&
+            ('status' in err
+              ? [429, 500, 502, 503, 504].includes(
+                  (err as Error & { status: number }).status
+                )
+              : err.message.includes('ECONNRESET') ||
+                err.message.includes('ETIMEDOUT')));
         if (!isRetryable || attempt === maxRetries) {
           throw err;
         }

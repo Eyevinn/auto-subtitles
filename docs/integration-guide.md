@@ -166,7 +166,7 @@ async transcribeLocalFile({
 Key differences from the old code:
 
 - No `if (isWhisperModel(...))` / `if (isDiarizeModel(...))` branching -- the provider routes internally
-- `retryWithBackoff()` wraps the provider call (same retry logic you already have)
+- `retryWithBackoff()` wraps the provider call and is the sole retry budget. Before wiring in the provider registry, disable SDK-level retries (`{ maxRetries: 0 }`) on every OpenAI transcription request and recreate the audio stream for each attempt. The wrapper retries transient connection errors (including SDK connection timeouts) and the existing retryable HTTP statuses, not user aborts or permanent request/authentication errors; the budget is per transcription operation. Leave chat post-processing on its existing SDK retry policy.
 - `wrapTranscribeError()` still catches and re-throws as `TranscribeError`
 - The `result.segments` already contain properly timed segments regardless of the model
 
