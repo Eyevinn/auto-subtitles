@@ -1,3 +1,4 @@
+import fs from 'fs';
 import {
   TranscribeService,
   TranscribeError,
@@ -751,6 +752,9 @@ describe('TranscribeService', () => {
       });
 
       expect(mockTranscriptionsCreate).toHaveBeenCalledTimes(2);
+      for (const [, options] of mockTranscriptionsCreate.mock.calls) {
+        expect(options).toEqual({ maxRetries: 0 });
+      }
       expect(result).toBeDefined();
       expect(Array.isArray(result)).toBe(true);
     });
@@ -773,7 +777,8 @@ describe('TranscribeService', () => {
       expect(mockTranscriptionsCreate).toHaveBeenCalledWith(
         expect.objectContaining({
           model: 'whisper-1'
-        })
+        }),
+        { maxRetries: 0 }
       );
     });
 
@@ -801,9 +806,60 @@ describe('TranscribeService', () => {
         expect.objectContaining({
           model: 'gpt-4o-transcribe',
           response_format: 'json'
-        })
+        }),
+        { maxRetries: 0 }
       );
       expect(result).toBeDefined();
+    });
+
+    it('should stop after four attempts on persistent rate limits', async () => {
+      jest.useFakeTimers();
+      try {
+        const limited = Object.assign(new Error('Rate limited'), {
+          status: 429
+        });
+        mockTranscriptionsCreate.mockRejectedValue(limited);
+        const result = expect(
+          service.transcribeLocalFile({ filePath: '/tmp/test.mp3' })
+        ).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+        await jest.runAllTimersAsync();
+        await result;
+
+        expect(mockTranscriptionsCreate).toHaveBeenCalledTimes(4);
+        for (const [, options] of mockTranscriptionsCreate.mock.calls) {
+          expect(options).toEqual({ maxRetries: 0 });
+        }
+      } finally {
+        mockTranscriptionsCreate.mockReset();
+        jest.useRealTimers();
+      }
+    });
+
+    it('should reopen the audio on each diarization retry', async () => {
+      jest.useFakeTimers();
+      try {
+        const unavailable = Object.assign(new Error('Unavailable'), {
+          status: 503
+        });
+        mockTranscriptionsCreate
+          .mockRejectedValueOnce(unavailable)
+          .mockResolvedValueOnce({ speakers: [] });
+
+        const result = service.transcribeLocalFile({
+          filePath: '/tmp/test.mp3',
+          model: 'gpt-4o-transcribe-diarize'
+        });
+        await jest.runAllTimersAsync();
+        await result;
+
+        expect(mockTranscriptionsCreate).toHaveBeenCalledTimes(2);
+        expect(fs.createReadStream).toHaveBeenCalledTimes(2);
+        for (const [, options] of mockTranscriptionsCreate.mock.calls) {
+          expect(options).toEqual({ maxRetries: 0 });
+        }
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('should handle diarize model with speaker labels', async () => {

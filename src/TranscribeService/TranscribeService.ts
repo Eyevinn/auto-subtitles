@@ -129,6 +129,9 @@ export class TranscribeError extends Error {
   }
 }
 
+// retryWithBackoff owns transcription retries so each attempt gets a fresh stream.
+const TRANSCRIPTION_OPTIONS = { maxRetries: 0 };
+
 export class TranscribeService {
   private instanceId: string;
   private workerState: State;
@@ -309,24 +312,30 @@ export class TranscribeService {
     model
   }: TTranscribeLocalFile & { model: TTranscribeModel }): Promise<TSegment[]> {
     const transcription = await this.retryWithBackoff(() =>
-      this.openai.audio.transcriptions.create({
-        file: fs.createReadStream(filePath),
-        model: model,
-        response_format: 'verbose_json',
-        language: language ?? 'en',
-        prompt: prompt ?? undefined,
-        timestamp_granularities: ['word']
-      })
+      this.openai.audio.transcriptions.create(
+        {
+          file: fs.createReadStream(filePath),
+          model: model,
+          response_format: 'verbose_json',
+          language: language ?? 'en',
+          prompt: prompt ?? undefined,
+          timestamp_granularities: ['word']
+        },
+        TRANSCRIPTION_OPTIONS
+      )
     );
 
     const resp = await this.retryWithBackoff(() =>
-      this.openai.audio.transcriptions.create({
-        file: fs.createReadStream(filePath),
-        model: model,
-        response_format: 'vtt',
-        language: language ?? 'en',
-        prompt: prompt ?? undefined
-      })
+      this.openai.audio.transcriptions.create(
+        {
+          file: fs.createReadStream(filePath),
+          model: model,
+          response_format: 'vtt',
+          language: language ?? 'en',
+          prompt: prompt ?? undefined
+        },
+        TRANSCRIPTION_OPTIONS
+      )
     );
     logger.info('Transcription completed for chunk', { filePath });
     let processedText = resp;
@@ -405,13 +414,16 @@ export class TranscribeService {
   }: TTranscribeLocalFile & { model: TTranscribeModel }): Promise<TSegment[]> {
     // gpt-4o models only support json and text response formats
     const transcription = await this.retryWithBackoff(() =>
-      this.openai.audio.transcriptions.create({
-        file: fs.createReadStream(filePath),
-        model: model,
-        response_format: 'json',
-        language: language ?? 'en',
-        prompt: prompt ?? undefined
-      })
+      this.openai.audio.transcriptions.create(
+        {
+          file: fs.createReadStream(filePath),
+          model: model,
+          response_format: 'json',
+          language: language ?? 'en',
+          prompt: prompt ?? undefined
+        },
+        TRANSCRIPTION_OPTIONS
+      )
     );
     logger.info('Transcription completed for chunk', { filePath, model });
 
@@ -473,7 +485,6 @@ export class TranscribeService {
   }): Promise<TDiarizedSegment[]> {
     // gpt-4o-transcribe-diarize requires diarized_json format and chunking_strategy
     const params: Record<string, unknown> = {
-      file: fs.createReadStream(filePath),
       model: 'gpt-4o-transcribe-diarize',
       response_format: 'diarized_json',
       language: language ?? 'en',
@@ -484,7 +495,10 @@ export class TranscribeService {
     }
 
     const transcription = await this.retryWithBackoff(() =>
-      this.openai.audio.transcriptions.create(params as never)
+      this.openai.audio.transcriptions.create(
+        { ...params, file: fs.createReadStream(filePath) } as never,
+        TRANSCRIPTION_OPTIONS
+      )
     );
     logger.info('Diarization completed for chunk', { filePath });
 
