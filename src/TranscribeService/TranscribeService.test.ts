@@ -1,3 +1,5 @@
+import fs from 'fs';
+import { OpenAI } from 'openai';
 import {
   TranscribeService,
   TranscribeError,
@@ -13,6 +15,10 @@ const mockChatCreate = jest.fn();
 jest.mock('openai', () => {
   // Both named export OpenAI and default export Configuration must be constructors
   class MockOpenAI {
+    static APIConnectionError =
+      jest.requireActual('openai').OpenAI.APIConnectionError;
+    static APIUserAbortError =
+      jest.requireActual('openai').OpenAI.APIUserAbortError;
     audio = {
       transcriptions: {
         create: mockTranscriptionsCreate
@@ -751,6 +757,9 @@ describe('TranscribeService', () => {
       });
 
       expect(mockTranscriptionsCreate).toHaveBeenCalledTimes(2);
+      for (const [, options] of mockTranscriptionsCreate.mock.calls) {
+        expect(options).toEqual({ maxRetries: 0 });
+      }
       expect(result).toBeDefined();
       expect(Array.isArray(result)).toBe(true);
     });
@@ -773,7 +782,8 @@ describe('TranscribeService', () => {
       expect(mockTranscriptionsCreate).toHaveBeenCalledWith(
         expect.objectContaining({
           model: 'whisper-1'
-        })
+        }),
+        { maxRetries: 0 }
       );
     });
 
@@ -801,9 +811,88 @@ describe('TranscribeService', () => {
         expect.objectContaining({
           model: 'gpt-4o-transcribe',
           response_format: 'json'
-        })
+        }),
+        { maxRetries: 0 }
       );
       expect(result).toBeDefined();
+    });
+
+    it('should stop after four attempts on persistent rate limits', async () => {
+      jest.useFakeTimers();
+      try {
+        const limited = Object.assign(new Error('Rate limited'), {
+          status: 429
+        });
+        mockTranscriptionsCreate.mockRejectedValue(limited);
+        const result = expect(
+          service.transcribeLocalFile({ filePath: '/tmp/test.mp3' })
+        ).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+        await jest.runAllTimersAsync();
+        await result;
+
+        expect(mockTranscriptionsCreate).toHaveBeenCalledTimes(4);
+        for (const [, options] of mockTranscriptionsCreate.mock.calls) {
+          expect(options).toEqual({ maxRetries: 0 });
+        }
+      } finally {
+        mockTranscriptionsCreate.mockReset();
+        jest.useRealTimers();
+      }
+    });
+
+    it('should cap persistent SDK connection errors at four attempts', async () => {
+      jest.useFakeTimers();
+      try {
+        mockTranscriptionsCreate.mockRejectedValue(
+          new OpenAI.APIConnectionError({})
+        );
+        const result = expect(
+          service.transcribeLocalFile({ filePath: '/tmp/test.mp3' })
+        ).rejects.toMatchObject({ code: 'TRANSCRIPTION_FAILED' });
+        await jest.runAllTimersAsync();
+        await result;
+        expect(mockTranscriptionsCreate).toHaveBeenCalledTimes(4);
+      } finally {
+        mockTranscriptionsCreate.mockReset();
+        jest.useRealTimers();
+      }
+    });
+
+    it('should not retry an SDK user abort', async () => {
+      mockTranscriptionsCreate.mockRejectedValueOnce(
+        new OpenAI.APIUserAbortError()
+      );
+      await expect(
+        service.transcribeLocalFile({ filePath: '/tmp/test.mp3' })
+      ).rejects.toMatchObject({ code: 'TRANSCRIPTION_FAILED' });
+      expect(mockTranscriptionsCreate).toHaveBeenCalledTimes(1);
+    });
+
+    it('should reopen the audio on each diarization retry', async () => {
+      jest.useFakeTimers();
+      try {
+        const unavailable = Object.assign(new Error('Unavailable'), {
+          status: 503
+        });
+        mockTranscriptionsCreate
+          .mockRejectedValueOnce(unavailable)
+          .mockResolvedValueOnce({ speakers: [] });
+
+        const result = service.transcribeLocalFile({
+          filePath: '/tmp/test.mp3',
+          model: 'gpt-4o-transcribe-diarize'
+        });
+        await jest.runAllTimersAsync();
+        await result;
+
+        expect(mockTranscriptionsCreate).toHaveBeenCalledTimes(2);
+        expect(fs.createReadStream).toHaveBeenCalledTimes(2);
+        for (const [, options] of mockTranscriptionsCreate.mock.calls) {
+          expect(options).toEqual({ maxRetries: 0 });
+        }
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('should handle diarize model with speaker labels', async () => {
